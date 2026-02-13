@@ -1,0 +1,376 @@
+HTML_TEMPLATE = """
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>📸 AI Image Arena</title>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <style>
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .fade-in { animation: fadeIn 0.5s ease-out; }
+        .gradient-text {
+            background: linear-gradient(45deg, #8b5cf6, #3b82f6, #ec4899);
+            background-size: 200% 200%;
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        body { background-color: #f3f4f6; }
+        .cursor-wait { cursor: wait; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+        const API_BASE = "";
+
+        function App() {
+            const [rankings, setRankings] = useState([]);
+            const [stats, setStats] = useState(null);
+            const [uploading, setUploading] = useState(false);
+            const [uploadResult, setUploadResult] = useState(null);
+            const [userName, setUserName] = useState("");
+            const [activeTab, setActiveTab] = useState("upload");
+            const [preview, setPreview] = useState(null);
+            const fileInputRef = useRef(null);
+
+            // ✨ 공유 데이터 (PC용 URL, 모바일용 File)
+            const [shareData, setShareData] = useState(null);
+            const [isPreparingShare, setIsPreparingShare] = useState(false);
+
+            const loadRankings = async () => {
+                try {
+                    const res = await fetch(`${API_BASE}api/rankings?limit=50`);
+                    const data = await res.json();
+                    setRankings(data);
+                } catch (error) { console.error(error); }
+            };
+
+            const loadStats = async () => {
+                try {
+                    const res = await fetch(`${API_BASE}api/stats`);
+                    const data = await res.json();
+                    setStats(data);
+                } catch (error) { console.error(error); }
+            };
+
+            useEffect(() => {
+                loadRankings();
+                loadStats();
+            }, []);
+
+            // ✨ 결과가 나오면 공유 데이터 준비 (URL + File)
+            useEffect(() => {
+                if (uploadResult) {
+                    prepareShareImage(uploadResult.filename);
+                } else {
+                    setShareData(null);
+                }
+            }, [uploadResult]);
+
+            const prepareShareImage = async (filename) => {
+                setIsPreparingShare(true);
+                try {
+                    // 1. 서버에 이미지 생성 요청
+                    const res = await fetch(`${API_BASE}api/share/${filename}`);
+                    if (!res.ok) throw new Error("이미지 생성 실패");
+                    const data = await res.json();
+                    
+                    // 2. 모바일 공유를 위해 Blob(파일) 미리 받아두기
+                    const blobRes = await fetch(data.share_url);
+                    const blob = await blobRes.blob();
+                    const file = new File([blob], "score_card.jpg", { type: "image/jpeg" });
+                    
+                    // 3. ✨ URL과 File을 모두 저장
+                    setShareData({
+                        url: data.share_url, // PC용 (진짜 서버 주소)
+                        file: file           // 모바일용 (파일 객체)
+                    });
+                } catch (error) {
+                    console.error("공유 이미지 준비 실패:", error);
+                } finally {
+                    setIsPreparingShare(false);
+                }
+            };
+
+            const handleFileChange = (e) => {
+                const file = e.target.files[0];
+                if (file) {
+                    const reader = new FileReader();
+                    reader.onloadend = () => setPreview(reader.result);
+                    reader.readAsDataURL(file);
+                }
+            };
+
+            const handleUpload = async (e) => {
+                e.preventDefault();
+                const file = e.target.elements.imageFile.files[0];
+                if (!file) return alert("파일을 선택해주세요!");
+
+                setUploading(true);
+                setUploadResult(null);
+
+                const formData = new FormData();
+                formData.append("file", file);
+                if (userName.trim()) formData.append("user_name", userName.trim());
+
+                try {
+                    const res = await fetch(`${API_BASE}api/upload`, { method: "POST", body: formData });
+                    if (!res.ok) throw new Error("업로드 실패");
+                    const result = await res.json();
+                    setUploadResult(result);
+                    loadRankings();
+                    loadStats();
+                    setPreview(null);
+                    e.target.reset();
+                } catch (error) {
+                    alert("❌ " + error.message);
+                } finally {
+                    setUploading(false);
+                }
+            };
+
+            // ✨ 공유 버튼 핸들러 (PC/모바일 분기 처리 확실하게)
+            const handleShare = async () => {
+                if (isPreparingShare || !shareData) {
+                    alert("이미지 생성 중입니다. 1~2초 뒤에 다시 눌러주세요! ⏳");
+                    return;
+                }
+
+                // 1. 모바일: navigator.share (파일 객체 사용)
+                if (navigator.share && /Mobi|Android|iPhone/i.test(navigator.userAgent)) {
+                    try {
+                        await navigator.share({
+                            title: '내 미학 점수',
+                            text: `📸 제 사진의 미학 점수는 ${uploadResult.score}점 입니다! #${uploadResult.rank}위`,
+                            files: [shareData.file] 
+                        });
+                    } catch (error) {
+                        console.log("공유 취소됨");
+                    }
+                    return;
+                }
+
+                // 2. PC: 진짜 서버 URL 열기
+                const newWindow = window.open(shareData.url, '_blank');
+                if (!newWindow) alert("팝업 차단을 확인해주세요.");
+            };
+
+            const getRankColor = (rank) => {
+                if (rank === 1) return "text-yellow-500";
+                if (rank === 2) return "text-gray-400";
+                if (rank === 3) return "text-orange-600";
+                return "text-gray-700";
+            };
+
+            return (
+                <div className="min-h-screen bg-gradient-to-br from-indigo-50 via-purple-50 to-pink-50 font-sans flex flex-col">
+                    <header className="bg-white/80 backdrop-blur-md shadow-sm sticky top-0 z-50">
+                        <div className="max-w-4xl mx-auto px-4 py-4 flex justify-between items-center">
+                            <h1 className="text-2xl font-black gradient-text flex items-center gap-2">
+                                📸 AI Image Arena
+                            </h1>
+                            {stats && (
+                                <div className="text-xs text-gray-500 font-medium">
+                                    참가자 {stats.total_images.toLocaleString()}명
+                                </div>
+                            )}
+                        </div>
+                    </header>
+
+                    <main className="max-w-4xl mx-auto px-4 py-6 flex-grow w-full">
+                        <div className="flex bg-white rounded-2xl p-1 shadow-md mb-8 max-w-md mx-auto">
+                            <button
+                                onClick={() => setActiveTab("upload")}
+                                className={`flex-1 py-3 rounded-xl font-bold transition-all ${
+                                    activeTab === "upload" 
+                                    ? "bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-lg" 
+                                    : "text-gray-500 hover:bg-gray-50"
+                                }`}
+                            >
+                                🔥 도전하기
+                            </button>
+                            <button
+                                onClick={() => setActiveTab("rankings")}
+                                className={`flex-1 py-3 rounded-xl font-bold transition-all ${
+                                    activeTab === "rankings" 
+                                    ? "bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-lg" 
+                                    : "text-gray-500 hover:bg-gray-50"
+                                }`}
+                            >
+                                🏆 랭킹
+                            </button>
+                        </div>
+
+                        {activeTab === "upload" && (
+                            <div className="fade-in">
+                                {!uploadResult ? (
+                                    <div className="bg-white rounded-3xl shadow-xl p-6 md:p-10 border border-white/50">
+                                        <div className="text-center mb-8">
+                                            <h2 className="text-3xl font-black text-gray-800 mb-2">AI 미학 점수 테스트</h2>
+                                            <p className="text-gray-500">당신의 사진은 상위 몇 %일까요?</p>
+                                        </div>
+
+                                        <form onSubmit={handleUpload} className="space-y-6 max-w-md mx-auto">
+                                            <div>
+                                                <input
+                                                    type="text"
+                                                    value={userName}
+                                                    onChange={(e) => setUserName(e.target.value)}
+                                                    placeholder="닉네임 (선택)"
+                                                    className="w-full px-5 py-4 bg-gray-50 border-2 border-gray-100 rounded-2xl focus:border-violet-500 focus:bg-white transition outline-none font-medium"
+                                                    maxLength={15}
+                                                />
+                                            </div>
+
+                                            <div 
+                                                onClick={() => fileInputRef.current?.click()}
+                                                className="aspect-[4/3] border-4 border-dashed border-gray-200 rounded-3xl flex flex-col items-center justify-center cursor-pointer hover:border-violet-400 hover:bg-violet-50 transition-all group overflow-hidden relative bg-gray-50"
+                                            >
+                                                {preview ? (
+                                                    <img src={preview} className="w-full h-full object-contain" />
+                                                ) : (
+                                                    <div className="text-center p-6">
+                                                        <div className="text-6xl mb-4 group-hover:scale-110 transition-transform">📷</div>
+                                                        <p className="font-bold text-gray-400">사진을 탭하여 선택하세요</p>
+                                                        <p className="text-xs text-gray-300 mt-2">JPG, PNG, HEIC 지원</p>
+                                                    </div>
+                                                )}
+                                                <input 
+                                                    ref={fileInputRef} 
+                                                    type="file" 
+                                                    name="imageFile" 
+                                                    accept="image/*, .heic, .HEIC, .jpg, .jpeg, .png, .webp" 
+                                                    className="hidden" 
+                                                    onChange={handleFileChange} 
+                                                />
+                                            </div>
+
+                                            <button 
+                                                type="submit" 
+                                                disabled={uploading}
+                                                className="w-full py-5 bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white text-xl font-black rounded-2xl shadow-xl hover:shadow-2xl disabled:opacity-70 disabled:cursor-wait transition-all transform active:scale-95"
+                                            >
+                                                {uploading ? "⚡ AI 분석 중..." : "🚀 점수 확인하기"}
+                                            </button>
+                                        </form>
+                                    </div>
+                                ) : (
+                                    <div className="bg-white rounded-3xl shadow-2xl overflow-hidden border border-white/50 relative">
+                                        <div className="bg-gradient-to-r from-violet-600 to-indigo-600 p-6 text-white text-center relative overflow-hidden">
+                                            <div className="absolute top-0 left-0 w-full h-full opacity-20 bg-[url('https://www.transparenttextures.com/patterns/cubes.png')]"></div>
+                                            <h3 className="text-2xl font-bold relative z-10">분석 완료! 🎉</h3>
+                                        </div>
+                                        
+                                        <div className="p-8 text-center">
+                                            <div className="inline-block relative mb-8">
+                                                <img src={uploadResult.image_url} className="h-64 w-auto object-contain rounded-lg shadow-lg" />
+                                                <div className="absolute -bottom-4 -right-4 bg-black text-white px-4 py-2 rounded-full font-black text-xl shadow-lg border-2 border-white">
+                                                    #{uploadResult.rank}
+                                                </div>
+                                            </div>
+
+                                            <div className="flex justify-center gap-2 items-end mb-2">
+                                                <span className="text-6xl font-black text-gray-800 tracking-tighter">{uploadResult.score}</span>
+                                                <span className="text-2xl text-gray-400 font-bold mb-2">/ 10</span>
+                                            </div>
+                                            
+                                            <div className="inline-block bg-green-100 text-green-700 px-4 py-1 rounded-full font-bold text-sm mb-8">
+                                                상위 {uploadResult.percentile}% 달성
+                                            </div>
+
+                                            <div className="grid grid-cols-2 gap-4">
+                                                <button 
+                                                    onClick={() => { setUploadResult(null); setPreview(null); }}
+                                                    className="py-4 rounded-xl font-bold bg-gray-100 text-gray-600 hover:bg-gray-200 transition"
+                                                >
+                                                    다시하기
+                                                </button>
+                                                <button 
+                                                    onClick={handleShare}
+                                                    disabled={isPreparingShare}
+                                                    className={`py-4 rounded-xl font-bold text-white shadow-lg hover:shadow-xl transition flex justify-center items-center gap-2 ${
+                                                        isPreparingShare 
+                                                        ? "bg-gray-400 cursor-wait" 
+                                                        : "bg-gradient-to-r from-pink-500 to-orange-400"
+                                                    }`}
+                                                >
+                                                    {isPreparingShare ? (
+                                                        <span>⏳ 이미지 생성 중...</span>
+                                                    ) : (
+                                                        <>
+                                                            <i className="fa-brands fa-instagram"></i> 자랑하기
+                                                        </>
+                                                    )}
+                                                </button>
+                                            </div>
+                                            <p className="text-xs text-gray-400 mt-4">* 자랑하기를 누르면 인스타 스토리에 공유할 수 있는 이미지가 생성됩니다.</p>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {activeTab === "rankings" && (
+                            <div className="bg-white rounded-3xl shadow-xl p-6 fade-in">
+                                <h2 className="text-2xl font-black mb-6 flex items-center gap-2">
+                                    <span className="text-yellow-500">🏆</span> 명예의 전당
+                                </h2>
+                                <div className="space-y-4">
+                                    {rankings.map((entry) => (
+                                        <div key={entry.filename} className="flex items-center gap-4 p-4 rounded-2xl bg-gray-50 hover:bg-white hover:shadow-md transition border border-transparent hover:border-gray-100">
+                                            <div className={`font-black text-xl w-8 text-center ${getRankColor(entry.rank)}`}>
+                                                {entry.rank}
+                                            </div>
+                                            <img src={entry.image_url} className="w-16 h-16 rounded-xl object-cover shadow-sm bg-gray-200" />
+                                            <div className="flex-1 min-w-0">
+                                                <div className="font-bold text-gray-800 truncate">{entry.user_name || "익명"}</div>
+                                                <div className="text-xs text-gray-400">{entry.upload_date.substring(0, 10)}</div>
+                                            </div>
+                                            <div className="text-right">
+                                                <div className="font-black text-violet-600 text-lg">{entry.score}</div>
+                                            </div>
+                                        </div>
+                                    ))}
+                                    {rankings.length === 0 && <div className="text-center py-10 text-gray-400">아직 데이터가 없습니다.</div>}
+                                </div>
+                            </div>
+                        )}
+                    </main>
+
+                    {/* ✨ 법적 고지 및 라이선스 푸터 (링크 수정됨) */}
+                    <footer className="bg-white py-10 text-center text-gray-500 shadow-inner text-sm mt-auto">
+                        <div className="max-w-2xl mx-auto px-4">
+                            <p className="font-bold text-lg mb-2 text-gray-700">⚡ AI Image Arena</p>
+                            <p className="mb-4">
+                                Powered by <a href="https://github.com/discus0434/aesthetic-predictor-v2-5" target="_blank" className="underline hover:text-blue-600">GitHub: discus0434</a> 
+                                & <a href="https://huggingface.co/spaces/discus0434/aesthetic-predictor-v2-5" target="_blank" className="underline hover:text-blue-600">HuggingFace Space</a>
+                            </p>
+                            <div className="border-t border-gray-200 my-4"></div>
+                            <p className="text-xs text-gray-400">
+                                This service operates under the Apache 2.0 License.<br/>
+                                AI Score is for entertainment purposes only. Uploaded images are processed securely.
+                            </p>
+                            <p className="text-xs text-gray-400 mt-2">
+                                &copy; 2024 AI Image Arena. All rights reserved.
+                            </p>
+                        </div>
+                    </footer>
+                </div>
+            );
+        }
+
+        ReactDOM.render(<App />, document.getElementById('root'));
+    </script>
+</body>
+</html>
+"""
